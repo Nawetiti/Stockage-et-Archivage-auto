@@ -1,0 +1,113 @@
+#!/bin/bash
+
+# ---------------------------------------------------------------------------
+# CONFIGURATION
+# ---------------------------------------------------------------------------
+
+OC_URL="IP_SRV_OC"
+OC_USER="admin"
+OC_PASS="admin"
+OC_DOSSIER_TOIP="Name_Files_OC"
+
+DIR_TOIP="/TOIP"
+DIR_ARCHIVE="${DIR_TOIP}/archive"
+
+FTP_HOST="IP_FTP"
+FTP_USER="User_ftp"
+FTP_PASS="Pass_ftp"
+FTP_DIR="Dir_FTP"
+FTP_PORT=21
+
+LOG_FILE="/var/log/backup_toip.log"
+
+# ---------------------------------------------------------------------------
+# INITIALISATION
+# ---------------------------------------------------------------------------
+
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"
+}
+
+mkdir -p "$DIR_ARCHIVE"
+
+TODAY=$(date +"%Y-%m-%d")
+TS=$(date +"%d-%m-%Y_%H:%M:%S")
+NOM_BASE="sio2-${TS}"
+DEST_ZIP="${DIR_ARCHIVE}/${NOM_BASE}.zip"
+WEBDAV_BASE="${OC_URL}/remote.php/webdav/${OC_DOSSIER_TOIP}"
+
+log "=== Début sauvegarde ${TS} ==="
+
+# ---------------------------------------------------------------------------
+# LISTE DES FICHIERS DU JOUR DANS LE DOSSIER TOIP VIA WEBDAV
+# ---------------------------------------------------------------------------
+
+PROPFIND=$(curl --silent \
+    --user "${OC_USER}:${OC_PASS}" \
+    --request PROPFIND \
+    --header "Depth: 1" \
+    "${WEBDAV_BASE}/")
+
+mapfile -t HREFS < <(echo "$PROPFIND" | grep -oP '(?<=<d:href>)[^<]+')
+mapfile -t DATES < <(echo "$PROPFIND" | grep -oP '(?<=<d:getlastmodified>)[^<]+')
+
+FICHIERS_DU_JOUR=()
+
+for i in "${!HREFS[@]}"; do
+    HREF="${HREFS[$i]}"
+    DATE_RAW="${DATES[$i]:-}"
+    [[ "$HREF" == */ ]] && continue
+    FICHIER=$(basename "$HREF")
+    DATE_NORM=$(date -d "${DATE_RAW}" +"%Y-%m-%d" 2>/dev/null)
+    [[ "$DATE_NORM" == "$TODAY" ]] && FICHIERS_DU_JOUR+=("$FICHIER")
+done
+
+if [ ${#FICHIERS_DU_JOUR[@]} -eq 0 ]; then
+    log "Aucun fichier du jour trouvé dans ${OC_DOSSIER_TOIP}. Rien à faire."
+    log "=== Fin ==="
+    exit 0
+fi
+
+log "${#FICHIERS_DU_JOUR[@]} fichier(s) du jour trouvé(s)."
+
+# ---------------------------------------------------------------------------
+# TÉLÉCHARGEMENT DES FICHIERS DU JOUR
+# ---------------------------------------------------------------------------
+
+for FICHIER in "${FICHIERS_DU_JOUR[@]}"; do
+    DEST_LOCAL="${DIR_ARCHIVE}/${FICHIER}"
+    HTTP_CODE=$(curl --silent \
+        --output "$DEST_LOCAL" \
+        --write-out "%{http_code}" \
+        --user "${OC_USER}:${OC_PASS}" \
+        "${WEBDAV_BASE}/${FICHIER}")
+    [ "$HTTP_CODE" -ne 200 ] && { log "ERREUR : Téléchargement de '${FICHIER}' échoué (HTTP ${HTTP_CODE})"; exit 1; }
+    log "Téléchargé → ${DEST_LOCAL}"
+done
+
+# ---------------------------------------------------------------------------
+# COMPRESSION DES FICHIERS TÉLÉCHARGÉS
+# ---------------------------------------------------------------------------
+
+FICHIERS_ZIP=("${FICHIERS_DU_JOUR[@]/#/${DIR_ARCHIVE}/}")
+zip -jq "$DEST_ZIP" "${FICHIERS_ZIP[@]}"
+
+[ $? -ne 0 ] && { log "ERREUR : Compression échouée"; exit 2; }
+log "Archive créée → ${DEST_ZIP}"
+
+# ---------------------------------------------------------------------------
+# TRANSFERT FTP
+# ---------------------------------------------------------------------------
+
+lftp -u "${FTP_USER},${FTP_PASS}" -p "${FTP_PORT}" "${FTP_HOST}" <<EOF
+set ftp:ssl-allow no
+set net:timeout 30
+cd ${FTP_DIR}
+put ${DEST_ZIP}
+bye
+EOF
+
+[ $? -ne 0 ] && { log "ERREUR : Transfert FTP échoué"; exit 3; }
+log "Transfert FTP réussi → ${FTP_HOST}/${FTP_DIR}/"
+
+log "=== Sauvegarde terminée ==="
