@@ -1,5 +1,9 @@
-### installation d'OwnCloud sous Docker et mise en place d'un script de sauvegarde automatique sur un FTP
+# installation d'OwnCloud sous Docker et mise en place d'un script de sauvegarde automatique sur un FTP
 
+## Contexte du TP :
+- Installation d'Owncloud sous Docker
+- Présentation et test des fonctionnalités présentes 
+- Automatisation d'une sauvegarde via script Bash
 
 Installation de Docker :
 
